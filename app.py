@@ -2339,6 +2339,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send(404, {"erreur": "introuvable"})
         except Exception as e:  # l'interface affiche l'erreur
+            if isinstance(e, ConnectionError):  # fenetre fermee ou rechargee pendant la reponse : rien a signaler
+                return
             if not isinstance(e, RuntimeError):
                 import traceback
                 report_error("serveur_get", f"{u.path} : {type(e).__name__}", traceback.format_exc())
@@ -2445,6 +2447,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send(404, {"erreur": "introuvable"})
         except Exception as e:
+            if isinstance(e, ConnectionError):  # fenetre fermee ou rechargee pendant la reponse : rien a signaler
+                return
             if not isinstance(e, RuntimeError):
                 import traceback
                 report_error("serveur_post", f"{u.path} : {type(e).__name__}", traceback.format_exc())
