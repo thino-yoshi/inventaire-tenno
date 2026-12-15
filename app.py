@@ -49,7 +49,7 @@ import requests
 import prime_inventory as pi
 
 APP_NAME = "Lotus Desk"
-VERSION = "1.20.1"
+VERSION = "1.20.2"
 UPDATE_REPO = "thino-yoshi/inventaire-tenno"   # depot GitHub ou sont publiees les versions
 SRC_ASSET = "inventaire-tenno-src.zip"           # zip du code dans chaque release
 EXE_ASSET = "LotusDesk.exe"          # l'exe de chaque release
@@ -609,7 +609,9 @@ class Account:
                         "nom_en": cat.en(slug) if slug else None,
                         "vignette": cat.images(slug)[0], "image": cat.images(slug)[1],
                         "rarete": cat.rarity(slug),
-                        "nom": (game().name(ref, CURRENT_LANG[0]) if ref else None)
+                        "nom": ((game().name(ref, CURRENT_LANG[0]) if ref else None)
+                                and (game().name(ref, CURRENT_LANG[0])
+                                     + (" (set)" if slug and slug.endswith("_set") else "")))
                                or (cat.en(slug) if slug else None),
                         "prix": o["platinum"], "qte": o["quantity"], "rang": o.get("rank"),
                         "sous_type": o.get("subtype"), "visible": o.get("visible", True)})
