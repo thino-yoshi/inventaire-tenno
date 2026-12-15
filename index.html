@@ -1356,7 +1356,10 @@ const T = {
 
 // Textes du compte Warframe Market et de la vente
 const T2 = {
-  fr: { connexion: "Connexion WFM", deconnexion: "Déconnexion", coTitre: "Connexion à Warframe Market",
+  fr: { setIncomplet: n => `Set incomplet : il te manque ${n} pièce(s). Tu ne peux pas encore le vendre.`,
+    setPiecesEnVente: n => `Attention : ${n} pièce(s) de ce set sont déjà en vente séparément. Si les deux se vendent, tu ne pourras en livrer qu'une.`,
+    setTropDemande: n => `Tu n'as que ${n} set(s) complet(s).`,
+    connexion: "Connexion WFM", deconnexion: "Déconnexion", coTitre: "Connexion à Warframe Market",
     coEmail: "E-mail", coMdp: "Mot de passe", coBtn: "Se connecter", annuler: "Annuler",
     coNote: "Ton mot de passe sert seulement à te connecter : il n'est jamais enregistré. La session est gardée chiffrée sur ce PC (seul ton compte Windows peut la lire).",
     coRisque: "Connexion non officielle (comme les autres outils de la communauté) : à tes risques.",
@@ -1370,7 +1373,10 @@ const T2 = {
     identifiants_refuses: "E-mail ou mot de passe refusé par Warframe Market.",
     wfm_bloque: "Warframe Market a bloqué la connexion (protection anti-robot). Réessaie dans quelques minutes ; si ça continue, mets l'app à jour.",
     connexion_impossible: "Warframe Market n'a pas renvoyé de session.", item_inconnu: "Item inconnu sur Warframe Market." },
-  en: { connexion: "WFM login", deconnexion: "Log out", coTitre: "Log in to Warframe Market",
+  en: { setIncomplet: n => `Incomplete set: ${n} part(s) missing. You can't sell it yet.`,
+    setPiecesEnVente: n => `Warning: ${n} part(s) of this set are already for sale separately. If both sell, you can only deliver one.`,
+    setTropDemande: n => `You only have ${n} complete set(s).`,
+    connexion: "WFM login", deconnexion: "Log out", coTitre: "Log in to Warframe Market",
     coEmail: "Email", coMdp: "Password", coBtn: "Log in", annuler: "Cancel",
     coNote: "Your password is only used to log in and is never saved. The session is kept encrypted on this PC (only your Windows account can read it).",
     coRisque: "Unofficial login (like other community tools): use at your own risk.",
@@ -2270,6 +2276,9 @@ const peutCocher = it => compte.connecte && it.slug && !["offre", "souhait"].inc
 const memeItem = (o, it) => o.slug === it.slug && (o.sous_type ?? null) === (it.sous_type ?? null) &&
   (it.rang == null || (o.rang ?? null) === it.rang);
 const mesOffres = it => compte.offres.filter(o => o.type === "sell" && memeItem(o, it));
+// Sets : pièces manquantes, et pièces du set déjà en vente séparément (risque de vendre deux fois)
+const piecesManquantes = it => (it.pieces || []).reduce((n, p) => n + Math.max(0, p.requis - p.possede), 0);
+const piecesEnVente = it => (it.pieces || []).filter(p => p.slug && compte.offres.some(o => o.type === "sell" && o.slug === p.slug)).length;
 
 // Mes offres de vente sous forme de lignes du tableau (onglet « En vente »)
 function lignesOffres() {
@@ -2655,16 +2664,20 @@ function blocVente(it, p) {
       <button class="petit" data-a="modifier">${t("modifier")}</button>
       <button class="petit" data-a="retirer">${t("retirer")}</button></div>`).join("");
   }
-  if (it.cat !== "offre") {
+  if (it.cat === "set" && !(it.qte > 0)) {
+    html += `<div class="msg err">${esc(t("setIncomplet", piecesManquantes(it)))}</div>`;
+  } else if (it.cat !== "offre") {
     if (brouillon.id !== it.id) {
-      brouillon = { id: it.id, prix: "", qte: it.cat === "set" ? Math.max(it.qte, 1) : it.qte, visible: true };
+      brouillon = { id: it.id, prix: "", qte: it.qte, visible: true };
     }
+    const dejaPieces = it.cat === "set" ? piecesEnVente(it) : 0;
+    if (dejaPieces) html += `<div class="msg err">${esc(t("setPiecesEnVente", dejaPieces))}</div>`;
     if (brouillon.prix === "" && p?.min != null) brouillon.prix = p.min;  // prix arrivé après coup
     html += `<h2 style="margin-top:${existantes.length ? 12 : 0}px">${t("vendreTitre")}</h2>
       <div class="ligne">
         <label>${t("prixLbl")}<input type="number" min="1" id="vPrix" value="${esc(brouillon.prix)}"></label>
         ${p?.min != null ? `<button class="petit" data-a="pmin">Min ${p.min}p</button>` : ""}
-        <label>${t("qteLbl")}<input type="number" min="1" id="vQte" value="${esc(brouillon.qte)}"></label>
+        <label>${t("qteLbl")}<input type="number" min="1" ${it.cat === "set" ? `max="${it.qte}"` : ""} id="vQte" value="${esc(brouillon.qte)}"></label>
         <label class="auto"><input type="checkbox" id="vVisible" ${brouillon.visible ? "checked" : ""}> ${t("visibleLbl")}</label>
       </div>
       <button class="principal" data-a="vendre" id="vBtn">${t("vendreBtn", brouillon.prix || "?")}</button>`;
@@ -2702,6 +2715,14 @@ async function actionVente(a, bouton) {
     corps = { slug: it.slug, prix: +brouillon.prix, qte: +brouillon.qte, rang: it.rang,
               sous_type: it.sous_type, visible: brouillon.visible };
     if (!(corps.prix > 0 && corps.qte > 0)) return;
+    if (it.cat === "set") {  // jamais plus de sets que de sets complets
+      if (corps.qte > it.qte) {
+        venteMsg = { id: it.id, ok: false, texte: t("setTropDemande", it.qte) };
+        return panneau();
+      }
+      const deja = piecesEnVente(it);
+      if (deja && !confirm(t("setPiecesEnVente", deja))) return;
+    }
   } else if (a === "modifier" && offre) {
     url = "/api/offre/modifier"; ok = "modifiee";
     corps = { id: offre.id, prix: +ligne.querySelector(".oPrix").value,
@@ -4476,9 +4497,10 @@ async function vendreLot(mode) {
   for (const id of coches) {
     const it = tous().find(i => i.id === id), p = it && prixDe(it);
     if (!it || !p || mesOffres(it).length) continue;  // déjà en vente : on ne double pas
+    if (it.cat === "set" && !(it.qte > 0)) continue;  // set incomplet : rien à vendre
     const prixV = autreMin(p, it.rang)?.prix ?? p.min;
     if (!prixV) continue;
-    lots.push({ slug: it.slug, prix: prixV, qte: it.cat === "set" ? Math.max(it.qte, 1) : it.qte,
+    lots.push({ slug: it.slug, prix: prixV, qte: it.qte,
                 rang: it.rang, sous_type: it.sous_type });
   }
   if (!lots.length) { $("#lotMsg").textContent = t("lotDeja"); return; }
