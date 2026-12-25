@@ -337,6 +337,17 @@ def wait_for_inventory(interval, wait_change):
 
 
 # ================================================================ noms (traductions du jeu)
+DEBUG = None  # journal debug de l'app (mode Modo) : DEBUG(categorie, message, niveau, **details)
+
+
+def _debug(msg, niv="info", **det):
+    if DEBUG:
+        try:
+            DEBUG("donnees", msg, niv, **det)
+        except Exception:
+            pass
+
+
 def load_game_data(data_dir=DATA_DIR, force=False):
     """Telecharge (si besoin) puis charge les fichiers de traduction et d'export du jeu."""
     data_dir = Path(data_dir)
@@ -348,10 +359,14 @@ def load_game_data(data_dir=DATA_DIR, force=False):
             continue
         try:
             print(f"Telechargement de {fn}...")
+            t0 = time.time()
             r = requests.get(DATA_URL + fn, timeout=120)
             r.raise_for_status()
             path.write_bytes(r.content)
+            _debug(f"Données du jeu téléchargées : {fn} ({len(r.content) // 1024} Ko, {time.time() - t0:.1f} s)", "ok")
         except requests.RequestException as e:
+            _debug(f"Échec du téléchargement de {fn}" + (" : copie locale utilisée" if path.exists() else ""),
+                   "avert" if path.exists() else "erreur", erreur=str(e))
             if path.exists():
                 print(f"  echec ({e}) : j'utilise la copie locale existante.")
             else:

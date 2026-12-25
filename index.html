@@ -711,6 +711,25 @@
   .modo-actions { margin-top: 12px; gap: 10px; flex-wrap: wrap; }
   .modo-actions input { flex: 1; min-width: 200px; background: var(--bg); color: var(--text); border: 1px solid var(--line); padding: 7px 10px; font: inherit; }
   @media (max-width: 800px) { .modo-grille { grid-template-columns: 1fr; } }
+  /* journal debug */
+  #modoGrille[hidden], #modoFiltre[hidden], #debugZone[hidden] { display: none !important; }
+  .debug-barre { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .debug-barre input[type=search] { flex: 1; min-width: 180px; background: var(--bg); color: var(--text);
+                                    border: 1px solid var(--line); padding: 6px 10px; font: inherit; }
+  .debug-info { font-size: 12px; }
+  .debug-liste { background: var(--bg); border: 1px solid var(--line); max-height: 68vh; overflow: auto;
+                 font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
+  .dbg-l { display: grid; grid-template-columns: 70px 92px 1fr; gap: 8px; padding: 3px 8px;
+           border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); border-left: 3px solid transparent; }
+  .dbg-l .dbg-h { color: var(--muted); } .dbg-l .dbg-c { color: var(--muted); text-transform: uppercase; font-size: 11px; }
+  .dbg-l.niv-ok { border-left-color: var(--green); } .dbg-l.niv-ok .dbg-m { color: var(--green); }
+  .dbg-l.niv-avert { border-left-color: #f2a94c; background: #f2a94c10; } .dbg-l.niv-avert .dbg-m { color: #f2a94c; }
+  .dbg-l.niv-erreur { border-left-color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+  .dbg-l.niv-erreur .dbg-m { color: var(--red); font-weight: 600; }
+  .dbg-l details summary { cursor: pointer; list-style: none; } .dbg-l details summary::before { content: "▸ "; color: var(--muted); }
+  .dbg-l details[open] summary::before { content: "▾ "; }
+  .dbg-l pre { margin: 4px 0 2px; white-space: pre-wrap; word-break: break-word; color: var(--text); opacity: .85; }
+  .debug-vide { color: var(--muted); padding: 24px 8px; text-align: center; font-family: inherit; }
   a.bouton { background: var(--gold-soft); color: var(--gold); border: 1px solid color-mix(in srgb, var(--gold) 33%, transparent);
              padding: 7px 12px; text-decoration: none; clip-path: var(--cut); letter-spacing: 1px; font-weight: 600; font-size: 14px; }
   a.bouton:hover { background: color-mix(in srgb, var(--gold) 20%, transparent); }
@@ -1107,14 +1126,31 @@
   <nav class="sous-pages" id="sousModo">
     <button type="button" data-m="signalements"></button>
     <button type="button" data-m="erreurs"></button>
+    <button type="button" data-m="debug"></button>
   </nav>
   <div class="modo-tete">
     <div><b class="modo-titre" id="modoQui"></b></div>
     <div class="segment petit-seg" id="modoFiltre"></div>
   </div>
-  <div class="modo-grille">
+  <div class="modo-grille" id="modoGrille">
     <div class="modo-liste" id="modoListe"></div>
     <div class="carte modo-detail" id="modoDetail"></div>
+  </div>
+  <!-- journal debug : tout ce que fait l'app, en direct (mode Modo seulement) -->
+  <div id="debugZone" hidden>
+    <div class="debug-barre">
+      <div class="segment petit-seg" id="debugCats"></div>
+      <div class="segment petit-seg" id="debugNivs"></div>
+    </div>
+    <div class="debug-barre">
+      <input type="search" id="debugCherche" autocomplete="off">
+      <button type="button" class="petit" id="debugPause"></button>
+      <button type="button" class="petit" id="debugCopier"></button>
+      <button type="button" class="petit" id="debugExport"></button>
+      <button type="button" class="petit" id="debugVider"></button>
+      <span class="muted debug-info" id="debugInfo"></span>
+    </div>
+    <div class="debug-liste" id="debugListe"></div>
   </div>
 </section>
 <!-- ============ onglet Profils : connexion, reglages, mises a jour ============ -->
@@ -1751,6 +1787,12 @@ const T3 = {
     modoActif: q => `Activé sur ce PC pour ${q}.`, modoInfo: "Réservé à l'équipe Lotus Desk.",
     cle_refusee: "Clé refusée.", modo_inactif: "Mode modo désactivé.",
     modoSig: n => `Signalements${n ? ` (${n})` : ""}`, modoErr: n => `Erreurs auto${n ? ` (${n})` : ""}`,
+    modoDebug: "Debug", dbgCats: { tous: "Tout", wfm: "Market", vente: "Ventes", prix: "Prix", presence: "Statut",
+      inventaire: "Inventaire", donnees: "Données", erreur: "Erreurs", app: "App" },
+    dbgNivs: { tous: "Tous", erreur: "Erreurs", avert: "Avert.", ok: "OK", info: "Infos" },
+    dbgCherche: "Rechercher dans le journal…", dbgPause: "Pause", dbgReprendre: "Reprendre", dbgCopier: "Copier",
+    dbgExport: "Enregistrer .txt", dbgVider: "Vider", dbgVide: "Rien pour l'instant. Utilise l'app : chaque action apparaîtra ici en direct.",
+    dbgInfo: (n, max, aff) => `${n} ligne(s) gardée(s) sur ${max} max · ${aff} affichée(s)`, dbgEnPause: "en pause",
     modoConnecte: q => `Connecté en modo : ${q}`, modoFiltres: { nouveau: "Nouveaux", en_cours: "En cours", regle: "Réglés", tous: "Tous" },
     modoStatuts: { nouveau: "Nouveau", en_cours: "En cours", regle: "Réglé" }, modoVide: "Rien ici. 🎉",
     modoChoisir: "Choisis un élément dans la liste.", modoStatut: "Statut :", modoNote: "Note interne (ex. corrigé en 1.13.1)",
@@ -2100,6 +2142,12 @@ const T3 = {
     modoActif: q => `Active on this PC for ${q}.`, modoInfo: "For the Lotus Desk team only.",
     cle_refusee: "Key refused.", modo_inactif: "Mod mode is off.",
     modoSig: n => `Reports${n ? ` (${n})` : ""}`, modoErr: n => `Auto errors${n ? ` (${n})` : ""}`,
+    modoDebug: "Debug", dbgCats: { tous: "All", wfm: "Market", vente: "Sales", prix: "Prices", presence: "Status",
+      inventaire: "Inventory", donnees: "Data", erreur: "Errors", app: "App" },
+    dbgNivs: { tous: "All", erreur: "Errors", avert: "Warn.", ok: "OK", info: "Info" },
+    dbgCherche: "Search the log…", dbgPause: "Pause", dbgReprendre: "Resume", dbgCopier: "Copy",
+    dbgExport: "Save .txt", dbgVider: "Clear", dbgVide: "Nothing yet. Use the app: every action will show up here live.",
+    dbgInfo: (n, max, aff) => `${n} line(s) kept of ${max} max · ${aff} shown`, dbgEnPause: "paused",
     modoConnecte: q => `Mod: ${q}`, modoFiltres: { nouveau: "New", en_cours: "In progress", regle: "Fixed", tous: "All" },
     modoStatuts: { nouveau: "New", en_cours: "In progress", regle: "Fixed" }, modoVide: "Nothing here. 🎉",
     modoChoisir: "Pick an item in the list.", modoStatut: "Status:", modoNote: "Internal note (e.g. fixed in 1.13.1)",
@@ -3794,6 +3842,7 @@ function modoEtat(m) {
   const n = modo.nb ? modo.nb.signalements + modo.nb.erreurs : 0;
   $("#modoNb").hidden = !n; $("#modoNb").textContent = n > 99 ? "99+" : n;
   if (avant && !modo.qui && page === "modo") montrerPage("info");
+  if (avant && !modo.qui) { debugStop(); dbgL.lignes = []; dbgL.dernier = 0; }
   // quelque chose a changé sur le serveur (nouveau signalement, statut changé par l'autre modo…) : liste rechargée
   const rev = m.rev ?? null, change = modo.rev !== null && rev !== null && rev !== modo.rev;
   modo.rev = rev;
@@ -3802,7 +3851,8 @@ function modoEtat(m) {
 function modoOnglets() {
   const nb = modo.nb || {};
   for (const b of $("#sousModo").querySelectorAll("button")) {
-    b.textContent = b.dataset.m === "erreurs" ? t("modoErr", nb.erreurs) : t("modoSig", nb.signalements);
+    b.textContent = b.dataset.m === "debug" ? t("modoDebug")
+      : b.dataset.m === "erreurs" ? t("modoErr", nb.erreurs) : t("modoSig", nb.signalements);
     b.classList.toggle("on", b.dataset.m === modo.type);
   }
   $("#modoQui").textContent = modo.qui ? t("modoConnecte", modo.qui) : "";
@@ -3811,6 +3861,11 @@ function modoOnglets() {
 }
 async function chargerModo() {
   modoOnglets();
+  const dbgOn = modo.type === "debug";
+  $("#debugZone").hidden = !dbgOn;
+  $("#modoGrille").hidden = $("#modoFiltre").hidden = dbgOn;
+  if (dbgOn) return debugStart();
+  debugStop();
   modo.charge = true;
   try { modo.liste = (await api("/api/modo/liste?type=" + modo.type)).liste || []; rendreModo(); }
   catch (e) { modo.liste = []; $("#modoListe").innerHTML = ""; $("#modoDetail").innerHTML = `<div class="modo-vide">${esc(traduitErreur(e.message))}</div>`; }
@@ -3849,6 +3904,98 @@ async function modoMaj(corps) {
   try { await api("/api/modo/maj", { type: modo.type, id: modo.sel, ...corps }); } catch (e) { alert(traduitErreur(e.message)); }
   await chargerModo();
 }
+// ---------------------------------------------------------------- journal debug (Modo > Debug)
+var dbgL = { lignes: [], dernier: 0, max: 2000, pause: false, cat: "tous", niv: "tous", cherche: "", timer: null, ouvert: new Set() };
+const debugVisible = () => page === "modo" && modo.type === "debug" && !!modo.qui;
+function debugStop() { if (dbgL.timer) clearInterval(dbgL.timer); dbgL.timer = null; }
+function debugStart() {
+  debugStop();
+  debugBarre();
+  debugRendre();
+  debugCharger();
+  dbgL.timer = setInterval(debugCharger, 1500);  // seulement tant que l'onglet Debug est ouvert
+}
+async function debugCharger() {
+  if (!debugVisible()) return debugStop();
+  try {
+    const r = await api("/api/debug?depuis=" + dbgL.dernier);
+    dbgL.max = r.max || dbgL.max;
+    if (r.lignes.length) {
+      if (r.lignes[0].id <= dbgL.dernier) dbgL.lignes = [];  // l'app a redémarré : numérotation repartie de 1
+      dbgL.lignes.push(...r.lignes);
+      dbgL.dernier = r.lignes[r.lignes.length - 1].id;
+      if (dbgL.lignes.length > dbgL.max) dbgL.lignes.splice(0, dbgL.lignes.length - dbgL.max);
+      if (!dbgL.pause) debugRendre();
+    }
+    debugInfo();
+  } catch (e) { $("#debugInfo").textContent = traduitErreur(e.message); }
+}
+function debugBarre() {
+  const seg = (obj, cle, attr) => Object.entries(obj).map(([k, v]) =>
+    `<button type="button" data-${attr}="${k}" class="${k === dbgL[cle] ? "on" : ""}">${esc(v)}</button>`).join("");
+  $("#debugCats").innerHTML = seg(t("dbgCats"), "cat", "dc");
+  $("#debugNivs").innerHTML = seg(t("dbgNivs"), "niv", "dn");
+  $("#debugCherche").placeholder = t("dbgCherche");
+  $("#debugPause").textContent = dbgL.pause ? t("dbgReprendre") : t("dbgPause");
+  $("#debugCopier").textContent = t("dbgCopier");
+  $("#debugExport").textContent = t("dbgExport");
+  $("#debugVider").textContent = t("dbgVider");
+}
+function debugFiltrees() {
+  const q = dbgL.cherche.trim().toLowerCase();
+  return dbgL.lignes.filter(l => (dbgL.cat === "tous" || l.cat === dbgL.cat) && (dbgL.niv === "tous" || l.niv === dbgL.niv)
+    && (!q || l.msg.toLowerCase().includes(q) || (l.det && JSON.stringify(l.det).toLowerCase().includes(q))));
+}
+// détails lisibles : les textes sur plusieurs lignes (traces d'erreur) restent tels quels
+const dbgDet = d => Object.entries(d).map(([k, v]) => `${k} : ` + (typeof v === "string" ? (v.includes("\n") ? "\n" + v : v)
+  : JSON.stringify(v, null, 2))).join("\n");
+const dbgHeure = ts => new Date(ts * 1000).toLocaleTimeString(lang === "fr" ? "fr-FR" : "en-GB", { hour12: false });
+function debugInfo() {
+  $("#debugInfo").textContent = t("dbgInfo", dbgL.lignes.length, dbgL.max, Math.min(debugFiltrees().length, 500))
+    + (dbgL.pause ? " · " + t("dbgEnPause") : "");
+}
+function debugRendre() {
+  const l = debugFiltrees().slice(-500).reverse();  // les plus récentes en haut ; 500 affichées au plus (léger)
+  const cats = t("dbgCats");
+  $("#debugListe").innerHTML = l.length ? l.map(x => {
+    const msg = esc(x.msg);
+    const corps = x.det ? `<details data-id="${x.id}"${dbgL.ouvert.has(x.id) ? " open" : ""}><summary>${msg}</summary><pre>${esc(dbgDet(x.det))}</pre></details>` : msg;
+    return `<div class="dbg-l niv-${esc(x.niv)}"><span class="dbg-h">${dbgHeure(x.t)}</span><span class="dbg-c">${esc(cats[x.cat] || x.cat)}</span><span class="dbg-m">${corps}</span></div>`;
+  }).join("") : `<div class="debug-vide">${esc(t("dbgVide"))}</div>`;
+  debugInfo();
+}
+function debugTexte() {
+  const cats = t("dbgCats");
+  return debugFiltrees().map(x => `${new Date(x.t * 1000).toISOString()}  [${(cats[x.cat] || x.cat).toUpperCase()}] [${x.niv}] ${x.msg}`
+    + (x.det ? "\n    " + JSON.stringify(x.det) : "")).join("\n");
+}
+$("#debugCats").addEventListener("click", e => {
+  const b = e.target.closest("button[data-dc]"); if (b) { dbgL.cat = b.dataset.dc; debugBarre(); debugRendre(); }
+});
+$("#debugNivs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-dn]"); if (b) { dbgL.niv = b.dataset.dn; debugBarre(); debugRendre(); }
+});
+$("#debugCherche").addEventListener("input", e => { dbgL.cherche = e.target.value; debugRendre(); });
+$("#debugPause").addEventListener("click", () => { dbgL.pause = !dbgL.pause; debugBarre(); if (!dbgL.pause) debugRendre(); else debugInfo(); });
+$("#debugListe").addEventListener("toggle", e => {
+  const d = e.target.closest && e.target.closest("details[data-id]");
+  if (d) { const id = Number(d.dataset.id); d.open ? dbgL.ouvert.add(id) : dbgL.ouvert.delete(id); }
+}, true);
+$("#debugCopier").addEventListener("click", async e => {
+  const txt = debugTexte(), b = e.currentTarget;
+  try { await navigator.clipboard.writeText(txt); b.textContent = t("copie"); setTimeout(debugBarre, 1200); } catch (err) { prompt("", txt.slice(0, 20000)); }
+});
+$("#debugExport").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([debugTexte()], { type: "text/plain;charset=utf-8" }));
+  a.download = "lotus-desk-debug-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".txt";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+$("#debugVider").addEventListener("click", async () => {
+  try { await api("/api/debug/vider", {}); } catch (e) {}
+  dbgL.lignes = []; dbgL.ouvert.clear(); debugRendre();
+});
 $("#sousModo").addEventListener("click", e => {
   const b = e.target.closest("button[data-m]");
   if (b) { modo.type = b.dataset.m; modo.sel = null; chargerModo(); }

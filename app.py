@@ -9,6 +9,7 @@ La lecture du jeu scanne la memoire de Warframe en lecture seule (comme AlecaFra
 Sans le jeu, l'app relit la derniere copie (inventory_dump.json).
 """
 import argparse
+import collections
 import gc
 import json
 import os
@@ -235,6 +236,70 @@ def game():
     return _game
 
 
+# ================================================================ journal debug (onglet Modo > Debug)
+# Actif SEULEMENT en mode Modo : pour les joueurs, dbg() ne fait rien et ne garde rien.
+# En memoire uniquement (2000 dernieres lignes), jamais envoye nulle part ; aucun mot de passe,
+# jeton, e-mail ni cle n'y est ecrit.
+DEBUG_MAX = 2000
+_dbg = collections.deque(maxlen=DEBUG_MAX)
+_dbg_lock = threading.Lock()
+_dbg_next = [1]
+_DBG_SECRETS = ("token", "password", "mot_de_passe", "mdp", "email", "authorization", "cookie", "jwt", "cle")
+
+
+def dbg_actif():
+    m = globals().get("MODO")
+    return bool(m and m.get("qui"))
+
+
+def _dbg_clean(v, depth=0):
+    if depth > 4:
+        return "…"
+    if isinstance(v, dict):
+        return {str(k): ("***" if any(x in str(k).lower() for x in _DBG_SECRETS) else _dbg_clean(x, depth + 1))
+                for k, x in list(v.items())[:60]}
+    if isinstance(v, (list, tuple, set)):
+        v = list(v)
+        out = [_dbg_clean(x, depth + 1) for x in v[:150]]
+        if len(v) > 150:
+            out.append(f"… et {len(v) - 150} de plus")
+        return out
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    v = str(v)
+    return v if len(v) <= 1500 else v[:1500] + "…"
+
+
+def dbg(cat, msg, niv="info", **det):
+    """cat : wfm, vente, prix, presence, inventaire, donnees, erreur, app.
+    niv : info, ok, avert, erreur."""
+    if not dbg_actif():
+        return
+    try:
+        e = {"t": round(time.time(), 3), "cat": cat, "niv": niv, "msg": str(msg)[:500]}
+        if det:
+            e["det"] = _dbg_clean(det)
+        with _dbg_lock:
+            e["id"] = _dbg_next[0]
+            _dbg_next[0] += 1
+            _dbg.append(e)
+    except Exception:
+        pass
+
+
+def dbg_liste(depuis=0):
+    with _dbg_lock:
+        return [e for e in _dbg if e["id"] > depuis]
+
+
+def _url_court(url):
+    u = urlparse(url)
+    return u.path + ("?" + u.query if u.query else "")
+
+
+pi.DEBUG = dbg  # telechargements des donnees du jeu
+
+
 # ================================================================ Warframe Market
 _next_slot = 0.0
 _slot_lock = threading.Lock()
@@ -248,10 +313,23 @@ def wfm_get(url, tries=3):
             start = max(time.time(), _next_slot)
             _next_slot = start + WFM_SPACING
         time.sleep(max(0.0, start - time.time()))
-        r = requests.get(url, headers=pi.HEADERS, timeout=30)
+        t0 = time.time()
+        try:
+            r = requests.get(url, headers=pi.HEADERS, timeout=30)
+        except requests.RequestException as e:
+            dbg("wfm", f"GET {_url_court(url)} : pas de réponse", "erreur", erreur=str(e), essai=attempt + 1)
+            raise
+        ms = int((time.time() - t0) * 1000)
         if r.status_code == 429 and attempt < tries - 1:
+            dbg("wfm", f"GET {_url_court(url)} : 429 trop de requêtes, nouvel essai dans 2 s", "avert",
+                essai=attempt + 1)
             time.sleep(2)
             continue
+        if not r.ok:
+            dbg("wfm", f"GET {_url_court(url)} : HTTP {r.status_code} ({ms} ms)", "erreur",
+                reponse=r.text[:600])
+        else:
+            dbg("wfm", f"GET {_url_court(url)} : {r.status_code} ({ms} ms)")
         r.raise_for_status()
         return r.json()
 
@@ -430,6 +508,9 @@ def prices(slug, rank=None, subtype=None, force=False, cached_ok=False):
            "min": top[0]["prix"] if top else None,
            "median": round(statistics.median(t["prix"] for t in top)) if top else None,
            "nb_offres": len(sells), "nb_en_ligne": len(online), "note": note}
+    dbg("prix", f"Prix {slug}" + (f" rang {rank}" if rank is not None else "") + (f" ({subtype})" if subtype else "")
+        + (f" : min {res['min']}p, {len(sells)} offre(s), {len(online)} en ligne" if top else " : aucune offre"),
+        "info" if top else "avert", note=note or None)
     global _prices_saved
     with _lock:
         _prices[key] = res
@@ -556,15 +637,41 @@ class Account:
             start = max(time.time(), _next_slot)
             _next_slot = start + WFM_SPACING
         time.sleep(max(0.0, start - time.time()))
-        r = requests.request(method, f"{pi.WFM}{path}", headers=self.headers(), json=body, timeout=30)
+        t0 = time.time()
+        try:
+            r = requests.request(method, f"{pi.WFM}{path}", headers=self.headers(), json=body, timeout=30)
+        except requests.RequestException as e:
+            dbg("wfm", f"{method} {path} : pas de réponse", "erreur", objet=self._dbg_objet(path, body),
+                envoye=body, erreur=str(e))
+            raise
+        ms = int((time.time() - t0) * 1000)
         if r.status_code == 401:
+            dbg("wfm", f"{method} {path} : 401, jeton refusé : déconnexion", "erreur")
             log_session("jeton refuse par WFM, deconnexion", self.token)
             self.logout()
             raise RuntimeError("session_expiree")
         if not r.ok:
+            dbg("wfm", f"{method} {path} : HTTP {r.status_code} ({ms} ms)", "erreur",
+                objet=self._dbg_objet(path, body), envoye=body, reponse=r.text[:800])
             raise RuntimeError(wfm_error(r))
+        dbg("wfm", f"{method} {path} : {r.status_code} ({ms} ms)", "info" if method == "GET" else "ok",
+            **({"objet": self._dbg_objet(path, body), "envoye": body} if method != "GET" else {}))
         self._renew(r)
         return r.json() if r.content else {}
+
+    def _dbg_objet(self, path, body):
+        """Nom lisible de l'objet concerne par une requete (pour le journal debug)."""
+        try:
+            if body and body.get("itemId"):
+                slug = catalog().by_id.get(body["itemId"])
+                return catalog().en(slug) if slug else body["itemId"]
+            m = re.match(r"/order/([^/]+)", path)
+            if m:
+                o = next((x for x in self.orders if x["id"] == m.group(1)), None)
+                return (o.get("nom") or o.get("slug")) if o else m.group(1)
+        except Exception:
+            pass
+        return None
 
     def login(self, email, password):
         r = requests.post(f"{WFM_V1}/auth/signin", timeout=30,
@@ -574,6 +681,8 @@ class Account:
         if not r.ok:
             # 403 avec une page HTML = blocage anti-robot de Cloudflare, pas un mauvais mot de passe
             bloque = r.status_code in (403, 429, 503) and "html" in r.headers.get("Content-Type", "")
+            dbg("wfm", f"Connexion à Warframe Market refusée : HTTP {r.status_code}", "erreur",
+                blocage_anti_robot=bloque, reponse=r.text[:400])
             if bloque:
                 report_error("wfm_bloque", f"connexion WFM : HTTP {r.status_code}")
             raise RuntimeError("wfm_bloque" if bloque else
@@ -584,9 +693,12 @@ class Account:
         self.token = auth[4:]
         self._save()
         log_session("connexion reussie", self.token)
+        dbg("wfm", "Connexion à Warframe Market réussie", "ok", expiration=jwt_expiry(self.token))
         return self.refresh()
 
     def logout(self):
+        if self.token:
+            dbg("wfm", "Déconnexion de Warframe Market", "avert")
         self.token, self.user, self.orders = None, None, []
         self._save()
 
@@ -616,6 +728,8 @@ class Account:
                         "prix": o["platinum"], "qte": o["quantity"], "rang": o.get("rank"),
                         "sous_type": o.get("subtype"), "visible": o.get("visible", True)})
         self.orders = out
+        dbg("wfm", f"Mes offres rechargées : {len(out)}", "info",
+            sans_correspondance=[o["id"] for o in out if not o["slug"]])
         return out
 
     def state(self):
@@ -631,13 +745,28 @@ class Account:
             body["rank"] = int(rank)
         if subtype:
             body["subtype"] = subtype
-        self.call("POST", "/order", body)
+        nom = catalog().en(slug)
+        try:
+            self.call("POST", "/order", body)
+        except RuntimeError as e:
+            dbg("vente", f"Échec de la mise en vente : {nom}", "erreur", raison=str(e), envoye=body)
+            raise
+        dbg("vente", f"Mis en vente : {nom} à {int(platinum)}p x {int(quantity)}", "ok",
+            rang=body.get("rank"), sous_type=subtype, visible=bool(visible))
         self.load_orders()
         return self.state()
 
     def update(self, order_id, platinum, quantity, visible):
         body = {"platinum": int(platinum), "quantity": int(quantity), "visible": bool(visible)}
-        self.call("PATCH", f"/order/{order_id}", body)
+        o = next((x for x in self.orders if x["id"] == order_id), {})
+        nom = o.get("nom") or o.get("slug") or order_id
+        try:
+            self.call("PATCH", f"/order/{order_id}", body)
+        except RuntimeError as e:
+            dbg("vente", f"Échec de la modification : {nom}", "erreur", raison=str(e), envoye=body)
+            raise
+        dbg("vente", f"Offre modifiée : {nom} : {o.get('prix', '?')}p -> {int(platinum)}p, x {int(quantity)}"
+            + ("" if visible else " (masquée)"), "ok")
         self.load_orders()
         return self.state()
 
@@ -645,7 +774,13 @@ class Account:
         """Marque l'offre comme vendue : WFM l'enregistre dans ses statistiques de ventes."""
         o = next((x for x in self.orders if x["id"] == order_id), None)
         qty = max(1, int(quantity))
-        self.call("POST", f"/order/{order_id}/close", {"quantity": qty})
+        nom = (o or {}).get("nom") or (o or {}).get("slug") or order_id
+        try:
+            self.call("POST", f"/order/{order_id}/close", {"quantity": qty})
+        except RuntimeError as e:
+            dbg("vente", f"Échec de « Vendu » : {nom}", "erreur", raison=str(e))
+            raise
+        dbg("vente", f"Vente enregistrée : {nom} x {qty} à {(o or {}).get('prix', '?')}p", "ok")
         if o:  # journal local de mes ventes
             log = load_json(SALES_LOG, []) or []
             log.append({"t": int(time.time()), "slug": o["slug"], "nom": o.get("nom"),
@@ -655,7 +790,14 @@ class Account:
         return self.state()
 
     def delete(self, order_id):
-        self.call("DELETE", f"/order/{order_id}")
+        o = next((x for x in self.orders if x["id"] == order_id), {})
+        nom = o.get("nom") or o.get("slug") or order_id
+        try:
+            self.call("DELETE", f"/order/{order_id}")
+        except RuntimeError as e:
+            dbg("vente", f"Échec de la suppression : {nom}", "erreur", raison=str(e))
+            raise
+        dbg("vente", f"Offre supprimée : {nom}", "ok")
         self.load_orders()
         return self.state()
 
@@ -675,9 +817,11 @@ def wfm_error(r):
     def sell_many(self, lots):
         """Plusieurs offres d'un coup ; la liste des offres n'est rechargee qu'a la fin."""
         cat, erreurs, faites = catalog(), [], 0
+        dbg("vente", f"Vente en lot : {len(lots)} offre(s) à publier", "info")
         for lot in lots:
             meta = cat.by_slug.get(lot.get("slug"))
             if not meta:
+                dbg("vente", f"Lot ignoré : objet inconnu sur Warframe Market ({lot.get('slug')})", "avert")
                 continue
             body = {"itemId": meta["id"], "type": "sell", "platinum": int(lot["prix"]),
                     "quantity": int(lot["qte"]), "visible": True}
@@ -688,10 +832,14 @@ def wfm_error(r):
             try:
                 self.call("POST", "/order", body)
                 faites += 1
+                dbg("vente", f"Lot : {cat.en(lot['slug'])} à {int(lot['prix'])}p x {int(lot['qte'])}", "ok")
             except RuntimeError as e:
+                dbg("vente", f"Lot : échec pour {cat.en(lot['slug'])}", "erreur", raison=str(e), envoye=body)
                 if str(e) in ("session_expiree", "non_connecte"):
                     raise
                 erreurs.append(f"{cat.en(lot['slug'])} : {e}")
+        dbg("vente", f"Vente en lot terminée : {faites} publiée(s), {len(erreurs)} échec(s)",
+            "ok" if not erreurs else "avert", échecs=erreurs)
         self.load_orders()
         return {**self.state(), "faites": faites, "erreurs": erreurs}
 
@@ -787,6 +935,9 @@ class Presence:
         except ValueError:
             return
         route = msg.get("route", "")
+        if "signIn" in route or "status/set" in route:
+            dbg("presence", f"Statut WFM : message {route.split('|')[-1]}",
+                "erreur" if route.endswith(":error") else "info", contenu=msg.get("payload"))
         if route.endswith("signIn:ok"):
             self._send("@wfm|cmd/status/set", {"status": self.target})
         elif route.endswith("status/set") or route.endswith("status/set:ok"):
@@ -802,6 +953,7 @@ class Presence:
             self.forcer_invisible = False
 
     def _closed(self, ws):
+        dbg("presence", "Connexion du statut WFM fermée", "avert" if self.statut not in ("invisible",) else "info")
         if self.ws is ws:
             self.ws = None
         if self.statut not in ("erreur", "invisible"):
@@ -815,6 +967,7 @@ class Presence:
         with self.lock:
             if want and self.ws is None:
                 self.statut, self.target = "connexion", voulu
+                dbg("presence", f"Ouverture de la connexion du statut WFM (voulu : {voulu})")
                 self._open(acc.token)
             elif want and self.target != voulu:  # En ligne <-> En jeu sans refermer la connexion
                 self.target = voulu
@@ -1253,9 +1406,14 @@ def provisional_name(path, lang):
     return name + (words["bp"] if bp else "")
 
 
+_dbg_build = [None]
+
+
 def build_items(inv, lang):
     g, cat = game(), catalog()
     items = []
+    suivi = dbg_actif() and _dbg_build[0] != (pi.sync_key(inv) if inv else None, lang)
+    caches, non_echangeables = [], []
     for (path, rank), qty in owned_entries(inv, g).items():
         kind = classify(path, g)
         en = g.name(path, "en")
@@ -1264,6 +1422,8 @@ def build_items(inv, lang):
         if inconnu:  # trop recent pour la base de donnees : on le montre quand meme
             # (connu de la base mais sans nom = equipement sans interet : cache comme avant)
             if kind not in ("objet", "ressource") or path in g.ex["recipes"] or path in g.ex["resources"]:
+                if suivi:
+                    caches.append(f"{qty} x {path}")
                 continue
             name, en = provisional_name(path, lang), provisional_name(path, "en")
         sub = sub_label = None
@@ -1273,6 +1433,8 @@ def build_items(inv, lang):
             lookup = re.sub(r"(Bronze|Silver|Gold|Platinum)$", "", path)
         slug = cat.find(lookup, en) or (cat.find(path, en) if lookup != path else None)
         if kind in ("arcane", "mod", "relique") and not slug:
+            if suivi:
+                non_échangeables.append(f"{qty} x {name} ({kind})")
             continue  # pas echangeable
         meta = cat.by_slug.get(slug, {}) if slug else {}
         thumb, big = cat.images(slug)
@@ -1292,6 +1454,23 @@ def build_items(inv, lang):
                       else "neutre" if kind in ("objet", "ressource") and not slug else cat.rarity(slug),
         })
     items.sort(key=lambda i: (CAT_ORDER[i["cat"]], i["nom"]))
+    if suivi:
+        _dbg_build[0] = (pi.sync_key(inv) if inv else None, lang)
+        par_cat = {}
+        for i in items:
+            par_cat[i["cat"]] = par_cat.get(i["cat"], 0) + i["qte"]
+        provisoires = [f"{i['qte']} x {i['nom']} ({i['chemin']})" for i in items if i["inconnu"]]
+        primes_sans_wfm = [f"{i['qte']} x {i['nom']}" for i in items if i["cat"] == "prime" and not i["slug"]]
+        dbg("inventaire", f"Inventaire affiché : {len(items)} ligne(s), {sum(par_cat.values())} objet(s)", "info",
+            par_categorie=par_cat)
+        if provisoires or primes_sans_wfm:
+            dbg("inventaire", f"Objets mal reconnus : {len(provisoires)} sans nom (trop récents), "
+                f"{len(primes_sans_wfm)} Prime introuvable(s) sur Warframe Market", "avert",
+                sans_nom=provisoires, prime_sans_wfm=primes_sans_wfm)
+        if caches or non_echangeables:
+            dbg("inventaire", f"Objets non affichés : {len(caches)} sans nom ni intérêt, "
+                f"{len(non_échangeables)} mod/arcane/relique non échangeable(s)", "info",
+                caches=caches, non_echangeables=non_echangeables)
     return items
 
 
@@ -1639,15 +1818,25 @@ class State:
             if not pid:
                 raise RuntimeError("jeu_absent")
             self.scanning = True
+            t0 = time.time()
             try:
                 inv, notes = pi.read_inventory(pid)
+            except Exception as e:
+                dbg("inventaire", "Lecture de la mémoire du jeu impossible", "erreur", erreur=str(e))
+                raise
             finally:
                 self.scanning = False
+            duree = round(time.time() - t0, 1)
             if not inv:
+                dbg("inventaire", f"Inventaire introuvable en mémoire ({duree} s) : le jeu ne l'a pas en ce moment",
+                    "avert", notes=notes)
                 raise RuntimeError("inventaire_absent")
             changed = not self.inv or pi.sync_key(inv) != pi.sync_key(self.inv) \
                 or self.source != "jeu"
+            dbg("inventaire", f"Lecture du jeu en {duree} s : inventaire " + ("changé" if changed else "inchangé"),
+                "ok" if changed else "info", notes=notes)
             if changed:
+                dbg_diff_inventaire(self.inv, inv)
                 note_acquired(self.inv, inv)
                 self.inv = inv
                 self.version += 1
@@ -1668,6 +1857,9 @@ class State:
                 try:
                     self.scan()
                 except Exception as e:  # le jeu peut etre ferme : on reessaie plus tard
+                    if str(e) != self.error and str(e) not in ("inventaire_absent",):
+                        dbg("inventaire", "Jeu fermé : lecture en pause" if str(e) == "jeu_absent"
+                            else f"Lecture automatique en échec : {e}", "info" if str(e) == "jeu_absent" else "erreur")
                     self.error = str(e)
                     if str(e) == "inventaire_absent":
                         attente = 300
@@ -1720,6 +1912,25 @@ STATE = State()
 # nouveau ou en plus grand nombre recoit la date du moment. {chemin: horodatage}
 ACQUIRED_FILE = BASE / "obtenus.json"
 ACQUIRED = load_json(ACQUIRED_FILE, {}) or {}
+
+
+def dbg_diff_inventaire(old_inv, new_inv):
+    """Journal debug : objets arrives / partis entre deux lectures du jeu."""
+    if not dbg_actif():
+        return
+    if not old_inv:
+        dbg("inventaire", "Première lecture : pas de comparaison possible", "info")
+        return
+    try:
+        g = game()
+        avant, apres = owned_types(old_inv), owned_types(new_inv)
+        nom = lambda p: g.name(p, "fr") or g.name(p, "en") or p.rsplit("/", 1)[-1]
+        arrives = [f"+{apres[p] - avant.get(p, 0)} {nom(p)}" for p in apres if apres[p] > avant.get(p, 0)]
+        partis = [f"-{avant[p] - apres.get(p, 0)} {nom(p)}" for p in avant if avant[p] > apres.get(p, 0)]
+        dbg("inventaire", f"{len(arrives)} objet(s) arrivé(s), {len(partis)} parti(s)",
+            "ok" if arrives or partis else "info", arrives=sorted(arrives), partis=sorted(partis))
+    except Exception as e:
+        dbg("inventaire", "Comparaison des inventaires impossible", "erreur", erreur=str(e))
 
 
 def note_acquired(old_inv, new_inv):
@@ -1836,6 +2047,7 @@ def signalement(message, journaux):
 def report_error(code, detail="", extrait=""):
     """Erreur automatique ANONYME (version, type d'erreur, quelques lignes) : aide l'equipe a corriger.
     Desactivable dans Profils. Meme erreur envoyee au plus une fois par 10 min."""
+    dbg("erreur", f"{code} : {detail}", "erreur", extrait=str(extrait)[-1500:] or None)
     if not (MODO_URL and _aide["erreurs_auto"]):
         return
     k = (code, detail)
@@ -1892,6 +2104,7 @@ def modo_on(cle):
     cle = (cle or "").strip()
     qui = _modo_call("GET", "/modo/moi", cle=cle)["qui"]
     MODO.update({"cle": cle, "qui": qui, "nb": None, "dernier": 0})
+    dbg("app", f"Mode Modo activé ({qui}) : journal debug en route", "ok", version=VERSION)
     if pi.IS_WINDOWS:
         MODO_FILE.write_bytes(base64.b64encode(_dpapi(cle.encode(), True)))
     threading.Thread(target=modo_tick, args=(False,), daemon=True).start()
@@ -1900,6 +2113,8 @@ def modo_on(cle):
 
 def modo_off():
     MODO.update({"cle": None, "qui": None, "nb": None, "dernier": 0})
+    with _dbg_lock:
+        _dbg.clear()  # plus de mode Modo : le journal est efface
     MODO_FILE.unlink(missing_ok=True)
     return {"qui": None}
 
@@ -2272,6 +2487,11 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/nouveautes":
                 self.send(200, {"version": VERSION, "liste": nouveautes(), "support": bool(MODO_URL),
                                 "aide": dict(_aide)})
+            elif u.path == "/api/debug":
+                if not dbg_actif():
+                    return self.send(403, {"erreur": "modo_inactif"})
+                self.send(200, {"lignes": dbg_liste(int(q.get("depuis") or 0)), "max": DEBUG_MAX,
+                                "version": VERSION})
             elif u.path == "/api/modo/liste":
                 self.send(200, _modo_call("GET", "/modo/liste?type=" + ("erreurs" if q.get("type") == "erreurs"
                                                                          else "signalements")))
@@ -2356,7 +2576,13 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
             acc = account()
-            if u.path == "/api/connexion":
+            if u.path == "/api/debug/vider":
+                if not dbg_actif():
+                    return self.send(403, {"erreur": "modo_inactif"})
+                with _dbg_lock:
+                    _dbg.clear()
+                self.send(200, {"ok": True})
+            elif u.path == "/api/connexion":
                 self.send(200, acc.login(str(body.get("email", "")), str(body.get("password", ""))))
                 _watch_now.set()
             elif u.path == "/api/vendre-lot":
